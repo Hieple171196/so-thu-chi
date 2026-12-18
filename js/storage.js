@@ -216,6 +216,60 @@ export async function putEntriesBatch(entries, chunkSize = 8) {
   }
 }
 
+// Đồng bộ thay thế toàn bộ danh sách khoản ghi cục bộ (ghi lô <= 8 + dọn sạch các khoản đã bị người kia xóa trên server)
+export async function replaceAllEntries(entries, chunkSize = 8) {
+  const list = Array.isArray(entries) ? entries.filter((e) => e && e.id) : [];
+  const keepIds = new Set(list.map((e) => e.id));
+
+  memEntries.clear();
+  for (const item of list) {
+    memEntries.set(item.id, item);
+  }
+  saveFallbackEntriesMap();
+
+  const db = await openDB();
+  if (!db) return list.length;
+
+  try {
+    // 1. Ghi các bản ghi còn sống theo lô nhỏ <= 8
+    for (let i = 0; i < list.length; i += chunkSize) {
+      const chunk = list.slice(i, i + chunkSize);
+      await new Promise((resolve) => {
+        const tx = db.transaction(STORE_ENTRIES, 'readwrite');
+        const st = tx.objectStore(STORE_ENTRIES);
+        chunk.forEach((item) => st.put(item));
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => { useFallback = true; resolve(); };
+        tx.onabort = () => { useFallback = true; resolve(); };
+      });
+    }
+
+    // 2. Xóa các bản ghi đã bị xóa trên server khỏi IndexedDB để không hiện lại khi mở offline/reload
+    const existingKeys = await new Promise((resolve) => {
+      const tx = db.transaction(STORE_ENTRIES, 'readonly');
+      const req = tx.objectStore(STORE_ENTRIES).getAllKeys();
+      req.onsuccess = () => resolve(Array.isArray(req.result) ? req.result : []);
+      req.onerror = () => resolve([]);
+    });
+    const staleKeys = existingKeys.filter((k) => !keepIds.has(k));
+    for (let i = 0; i < staleKeys.length; i += chunkSize) {
+      const chunk = staleKeys.slice(i, i + chunkSize);
+      await new Promise((resolve) => {
+        const tx = db.transaction(STORE_ENTRIES, 'readwrite');
+        const st = tx.objectStore(STORE_ENTRIES);
+        chunk.forEach((k) => st.delete(k));
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+        tx.onabort = () => resolve();
+      });
+    }
+    return list.length;
+  } catch (_) {
+    useFallback = true;
+    return list.length;
+  }
+}
+
 export async function deleteEntryLocal(id) {
   if (!id) return false;
   loadFallbackEntriesMap().delete(id);

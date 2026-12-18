@@ -1,18 +1,18 @@
 // js/app.js — Bộ điều phối chính cho Sổ Thu Chi Nhà Mình (đơn giản, tối đa 2 chạm, offline-first)
 
 import {
-  getMeta, setMeta, getAllEntries, putEntry, putEntriesBatch,
+  getMeta, setMeta, getAllEntries, putEntry, putEntriesBatch, replaceAllEntries,
   deleteEntryLocal, savePhotoLocal, getPhotoLocal, deletePhotoLocal, pruneSyncedPhotos
-} from './storage.js?v=3';
+} from './storage.js?v=4';
 import {
   parseQuickNote, parseManualAmountInput, formatMoneyFull, formatMoneyCompact
-} from './vn-parser.js?v=3';
+} from './vn-parser.js?v=4';
 import {
   processSelectedImage, getLocalDateTimeNow, getCurrentPositionSafe, reverseGeocode
-} from './media.js?v=3';
+} from './media.js?v=4';
 import {
   pingServer, parseImageRemote, saveSettingsRemote, syncAllWithServer
-} from './api.js?v=3';
+} from './api.js?v=4';
 
 const BUCKET_META = {
   giadinh: { icon: '🏠', label: 'Gia đình' },
@@ -519,7 +519,10 @@ async function runSync(silent = false) {
         }
       }
       state.entries = Array.from(mergedMap.values());
-      await putEntriesBatch(state.entries);
+      for (const cachedId of Array.from(state.photoPreviewCache.keys())) {
+        if (!mergedMap.has(cachedId)) state.photoPreviewCache.delete(cachedId);
+      }
+      await replaceAllEntries(state.entries);
       await hydrateLocalPhotos(state.entries);
       await pruneSyncedPhotos(state.entries, 60);
 
@@ -730,11 +733,11 @@ async function handleSinglePhotoFile(file) {
             draft.title = p.title;
             $('capNote').value = p.title;
           }
-          if (p.type === 'thu' || p.type === 'chi') {
+          if ((p.type === 'thu' || p.type === 'chi') && !draft.userPickedType) {
             draft.type = p.type;
             updateCaptureTypeUI();
           }
-          if (p.bucket && BUCKET_META[p.bucket]) {
+          if (p.bucket && BUCKET_META[p.bucket] && !draft.userPickedBucket) {
             draft.bucket = p.bucket;
             updateCaptureBucketUI();
           }
@@ -1632,9 +1635,20 @@ async function init() {
 
   applyTheme(state.cfg.theme);
 
-  const hasInviteParam = new URLSearchParams(window.location.search).has('setup');
-  if (hasInviteParam || !state.cfg.unlocked) {
-    showGate(!!state.cfg.gasUrl && !hasInviteParam);
+  const params = new URLSearchParams(window.location.search);
+  const setupParam = params.get('setup');
+  let setupUrlDifferent = false;
+  if (setupParam) {
+    try {
+      const decodedUrl = decodeURIComponent(atob(setupParam));
+      if (decodedUrl && decodedUrl !== state.cfg.gasUrl) {
+        setupUrlDifferent = true;
+      }
+    } catch (_) {}
+  }
+
+  if (!state.cfg.unlocked || setupUrlDifferent) {
+    showGate(!!state.cfg.gasUrl && !setupParam);
   }
   renderAll();
 

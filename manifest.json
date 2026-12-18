@@ -2,7 +2,6 @@
   "name": "Sổ Thu Chi Nhà Mình",
   "short_name": "Sổ Thu Chi",
   "description": "Chụp ảnh ghi thu chi nhanh cho hai vợ chồng, tự động lưu Google Sheets, Drive và Lịch Google.",
-  "start_url": "./index.html",
   "display": "standalone",
   "background_color": "#F8F9FB",
   "theme_color": "#F8F9FB",
