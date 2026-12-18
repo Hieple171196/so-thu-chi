@@ -163,8 +163,8 @@ export async function computeSourceHash(buffer, extraHint = '') {
   return (h >>> 0).toString(16).padStart(8, '0');
 }
 
-// Nén ảnh thông minh 2 bước giữ nét chữ hóa đơn (~1400px, JPEG q=0.82, ~150-250KB)
-export async function processSelectedImage(file, maxSide = 1400, quality = 0.82) {
+// Nén ảnh thông minh 2 bước giữ nét chữ hóa đơn (~1080px, JPEG q=0.78, ~90-150KB — upload siêu nhanh!)
+export async function processSelectedImage(file, maxSide = 1080, quality = 0.78) {
   const rawBuffer = await file.arrayBuffer();
   const exif = parseJpegExif(rawBuffer);
   const sourceHash = await computeSourceHash(rawBuffer, exif.dateStr ? `${exif.dateStr}_${exif.timeStr}` : file.name || '');

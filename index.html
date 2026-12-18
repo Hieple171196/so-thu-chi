@@ -11,7 +11,7 @@
   <link rel="manifest" href="./manifest.json" />
   <link rel="icon" href="./icon.svg" type="image/svg+xml" />
   <link rel="apple-touch-icon" sizes="180x180" href="./icon-180.png" />
-  <link rel="stylesheet" href="./styles.css?v=4" />
+  <link rel="stylesheet" href="./styles.css?v=5" />
   <script>
     // Vá chiều cao chuẩn trên iPhone mở từ Màn hình chính (standalone)
     (function () {
@@ -116,6 +116,12 @@
             <span>Còn dư hôm nay</span>
             <span id="todayNetVal" class="net-pos">0đ</span>
           </div>
+        </div>
+
+        <!-- Thanh tiến độ AI đọc ngầm (khi vừa đẩy 1 hoặc nhiều ảnh vào sổ) -->
+        <div id="aiQueueBanner" class="ai-queue-banner hidden">
+          <span class="ai-queue-dot">✨</span>
+          <span id="aiQueueText">Đang gửi &amp; AI tự đọc ngầm...</span>
         </div>
 
         <!-- Nhắc nhở ảnh chưa có giá -->
@@ -310,18 +316,18 @@
 
       <!-- Bước chọn nhanh 3 cách nhập -->
       <div id="captureChooser" class="capture-choices">
-        <button type="button" id="btnChoiceCamera" class="capture-choice-btn primary">
-          <span class="capture-choice-ico">📷</span>
-          <div>
-            <div class="capture-choice-title">Chụp ảnh mới</div>
-            <div class="capture-choice-sub">Mở Camera chụp hóa đơn, đồ ăn (không làm rác Thư viện)</div>
-          </div>
-        </button>
-        <button type="button" id="btnChoiceLibrary" class="capture-choice-btn">
+        <button type="button" id="btnChoiceLibrary" class="capture-choice-btn primary">
           <span class="capture-choice-ico">🖼</span>
           <div>
-            <div class="capture-choice-title">Chọn ảnh từ Thư viện</div>
-            <div class="capture-choice-sub">Chọn 1 hoặc nhiều ảnh bill / chuyển khoản (tự đọc giờ & GPS)</div>
+            <div class="capture-choice-title">Chọn ảnh từ Thư viện (1 hoặc nhiều ảnh)</div>
+            <div class="capture-choice-sub">Đẩy ảnh vào sổ ngay trong 1 giây — AI tự đọc tiền &amp; quán ngầm</div>
+          </div>
+        </button>
+        <button type="button" id="btnChoiceCamera" class="capture-choice-btn">
+          <span class="capture-choice-ico">📷</span>
+          <div>
+            <div class="capture-choice-title">Chụp ảnh hóa đơn mới</div>
+            <div class="capture-choice-sub">Chụp nhanh bill, đồ ăn rồi bấm Lưu ngay không cần đợi AI</div>
           </div>
         </button>
         <button type="button" id="btnChoiceText" class="capture-choice-btn">
@@ -409,7 +415,10 @@
       <div class="sheet-handle"></div>
       <div class="sheet-head">
         <h2 class="sheet-title">Chi tiết khoản ghi</h2>
-        <button type="button" class="close-btn" id="btnCloseDetail" aria-label="Đóng">✕</button>
+        <div class="sheet-head-actions">
+          <button type="button" id="btnUpdateDetailTop" class="btn-save-top">💾 Lưu</button>
+          <button type="button" class="close-btn" id="btnCloseDetail" aria-label="Đóng">✕</button>
+        </div>
       </div>
 
       <img id="detPhoto" class="detail-photo hidden" alt="Ảnh chứng từ" />
@@ -442,6 +451,6 @@
     </div>
   </div>
 
-  <script type="module" src="./js/app.js?v=4"></script>
+  <script type="module" src="./js/app.js?v=5"></script>
 </body>
 </html>

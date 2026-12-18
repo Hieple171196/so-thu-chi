@@ -3,16 +3,16 @@
 import {
   getMeta, setMeta, getAllEntries, putEntry, putEntriesBatch, replaceAllEntries,
   deleteEntryLocal, savePhotoLocal, getPhotoLocal, deletePhotoLocal, pruneSyncedPhotos
-} from './storage.js?v=4';
+} from './storage.js?v=5';
 import {
   parseQuickNote, parseManualAmountInput, formatMoneyFull, formatMoneyCompact
-} from './vn-parser.js?v=4';
+} from './vn-parser.js?v=5';
 import {
   processSelectedImage, getLocalDateTimeNow, getCurrentPositionSafe, reverseGeocode
-} from './media.js?v=4';
+} from './media.js?v=5';
 import {
   pingServer, parseImageRemote, saveSettingsRemote, syncAllWithServer
-} from './api.js?v=4';
+} from './api.js?v=5';
 
 const BUCKET_META = {
   giadinh: { icon: '🏠', label: 'Gia đình' },
@@ -43,7 +43,11 @@ const state = {
   calSelectedDate: getLocalDateTimeNow().dateStr,
   statsPeriod: 'month',
   syncing: false,
+  syncQueued: false,
+  syncProgress: null,
   captureDraft: null,
+  singleAiAbort: null,
+  previewObjectUrl: null,
   batchItems: [],
   detailEntryId: null,
   speechRec: null
@@ -129,11 +133,14 @@ function updateTopBar() {
     $('headerSub').textContent = 'Chế độ lưu trên máy (chưa nối Google)';
     syncText.textContent = 'Trên máy';
   } else if (state.syncing) {
-    $('headerSub').textContent = 'Đang đồng bộ Google Sheets & Lịch...';
-    syncText.textContent = 'Đang đồng bộ';
+    const p = state.syncProgress;
+    $('headerSub').textContent = p && p.total > 0
+      ? `AI đang đọc & lưu ${Math.min(p.done + 1, p.total)}/${p.total} ảnh...`
+      : 'Đang đồng bộ Google Sheets & Lịch...';
+    syncText.textContent = p && p.total > 0 ? `${p.done}/${p.total}` : 'Đang lưu';
   } else if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-    $('headerSub').textContent = pendingCount ? `Đang offline • ${pendingCount} khoản chờ 4G` : 'Đang offline (lưu cục bộ)';
-    syncText.textContent = pendingCount ? `Chờ 4G (${pendingCount})` : 'Offline';
+    $('headerSub').textContent = pendingCount ? `Đang offline • ${pendingCount} khoản chờ mạng` : 'Đang offline (lưu cục bộ)';
+    syncText.textContent = pendingCount ? `Chờ mạng (${pendingCount})` : 'Offline';
   } else if (pendingCount > 0) {
     $('headerSub').textContent = `Còn ${pendingCount} khoản chờ đẩy lên Google`;
     syncText.textContent = `Đẩy (${pendingCount})`;
@@ -171,22 +178,39 @@ async function hydrateLocalPhotos(entries) {
   }
 }
 
+function isAiReadingEntry(entry) {
+  const online = typeof navigator === 'undefined' || navigator.onLine !== false;
+  return online
+    && !!state.cfg.gasUrl
+    && !state.cfg.demoMode
+    && entry.syncState === 'pending'
+    && !!entry.hasLocalPhoto
+    && (!entry.amount || entry.status === 'needs_price');
+}
+
 function renderEntryCardHtml(entry) {
   const b = BUCKET_META[entry.bucket] || BUCKET_META.giadinh;
   const thumb = getEntryThumbUrl(entry);
-  const needsPrice = entry.status === 'needs_price' || !entry.amount;
-  const amountHtml = needsPrice
-    ? `<span class="entry-amount pending">⏳ Điền giá</span>`
-    : `<span class="entry-amount ${entry.type === 'thu' ? 'income' : 'expense'}">${entry.type === 'thu' ? '+' : '-'}${formatMoneyFull(entry.amount)}</span>`;
+  const aiReading = isAiReadingEntry(entry);
+  const needsPrice = !aiReading && (entry.status === 'needs_price' || !entry.amount);
+  const amountHtml = aiReading
+    ? `<span class="entry-amount reading">✨ AI đang đọc...</span>`
+    : needsPrice
+      ? `<span class="entry-amount pending">⏳ Điền giá</span>`
+      : `<span class="entry-amount ${entry.type === 'thu' ? 'income' : 'expense'}">${entry.type === 'thu' ? '+' : '-'}${formatMoneyFull(entry.amount)}</span>`;
 
+  const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
   const badges = [];
   badges.push(`<span class="badge">${b.icon} ${b.label}</span>`);
   badges.push(`<span class="badge">${entry.person === 'Vợ' ? '👩' : '👨'} ${esc(entry.person || 'Hiệp')}</span>`);
   if (entry.aiAuto) badges.push(`<span class="badge ai">✨ AI tự ghi</span>`);
-  if (entry.syncState === 'pending') badges.push(`<span class="badge offline">⏳ Chờ 4G</span>`);
+  if (entry.syncState === 'pending') {
+    if (isOffline) badges.push(`<span class="badge offline">📶 Chờ có mạng</span>`);
+    else if (!aiReading) badges.push(`<span class="badge ai">☁️ Đang lưu...</span>`);
+  }
 
   return `
-    <button type="button" class="entry-card ${needsPrice ? 'needs-price' : ''}" data-open-entry="${esc(entry.id)}">
+    <button type="button" class="entry-card ${aiReading ? 'ai-reading' : needsPrice ? 'needs-price' : ''}" data-open-entry="${esc(entry.id)}">
       <div class="entry-thumb">
         ${thumb ? `<img src="${esc(thumb)}" alt="" loading="lazy" />` : (entry.type === 'thu' ? '💰' : b.icon)}
       </div>
@@ -213,8 +237,24 @@ function renderTodayTab() {
   const all = visibleEntries();
   const todayItems = all.filter((e) => e.date === today);
 
-  // Thẻ nhắc ảnh chưa có giá (tất cả ngày để không bỏ sót)
-  const pendingPriceItems = all.filter((e) => e.status === 'needs_price' || !e.amount);
+  // Thanh tiến độ AI đọc ngầm (khi có ảnh đang đẩy & AI đọc ở nền)
+  const aiReadingItems = all.filter(isAiReadingEntry);
+  const aiBanner = $('aiQueueBanner');
+  if (aiBanner) {
+    if (state.syncProgress && state.syncProgress.total > 0) {
+      aiBanner.classList.remove('hidden');
+      const { done, total } = state.syncProgress;
+      $('aiQueueText').textContent = `Đang gửi & AI đọc ngầm (${done}/${total} ảnh) — bạn cứ dùng tiếp thoải mái!`;
+    } else if (aiReadingItems.length > 0) {
+      aiBanner.classList.remove('hidden');
+      $('aiQueueText').textContent = `AI đang tự đọc ngầm ${aiReadingItems.length} ảnh hóa đơn...`;
+    } else {
+      aiBanner.classList.add('hidden');
+    }
+  }
+
+  // Thẻ nhắc ảnh chưa có giá (chỉ nhắc các ảnh đã đồng bộ xong mà AI không thấy giá, không làm phiền lúc AI đang đọc)
+  const pendingPriceItems = all.filter((e) => !isAiReadingEntry(e) && (e.status === 'needs_price' || !e.amount));
   const banner = $('pendingPriceBanner');
   if (pendingPriceItems.length > 0) {
     banner.classList.remove('hidden');
@@ -478,18 +518,22 @@ function switchTab(tab) {
 
 // ===== ĐỒNG BỘ GOOGLE =====
 async function runSync(silent = false) {
-  if (state.syncing) return;
+  if (state.syncing) {
+    state.syncQueued = true;
+    return;
+  }
   if (!state.cfg.gasUrl || state.cfg.demoMode) {
     if (!silent) showToast('Đang ở chế độ lưu trên máy. Vào Cài đặt để nối Google nhé!');
     return;
   }
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-    if (!silent) showToast('Đang mất mạng — mọi khoản đã an toàn trên máy, có 4G tự đẩy!');
+    if (!silent) showToast('Đang mất mạng — mọi khoản đã an toàn trên máy, có mạng tự đẩy!');
     updateTopBar();
     return;
   }
 
   state.syncing = true;
+  state.syncQueued = false;
   updateTopBar();
   try {
     const todayStr = getLocalDateTimeNow().dateStr;
@@ -499,7 +543,17 @@ async function runSync(silent = false) {
       getPhotoLocal,
       putEntry,
       deleteEntryLocal,
-      todayStr
+      todayStr,
+      onProgress: (prog) => {
+        state.syncProgress = prog;
+        renderAll();
+      },
+      onItemSynced: (syncedItem, prog) => {
+        state.syncProgress = prog;
+        const idx = state.entries.findIndex((e) => e.id === syncedItem.id);
+        if (idx >= 0) state.entries[idx] = syncedItem;
+        renderAll();
+      }
     });
 
     if (res && res.ok) {
@@ -541,8 +595,13 @@ async function runSync(silent = false) {
   } catch (err) {
     if (!silent) showToast('⚠️ ' + (err.message || 'Chưa đồng bộ được, đã giữ trên máy'));
   } finally {
+    state.syncProgress = null;
     state.syncing = false;
     renderAll();
+    if (state.syncQueued) {
+      state.syncQueued = false;
+      setTimeout(() => runSync(true), 120);
+    }
   }
 }
 
@@ -563,14 +622,50 @@ function resetCaptureDraft(defaultDate = null) {
     lat: null,
     lng: null,
     photo: null,
+    photoPromise: null,
+    hasPendingPhoto: false,
+    hasExifTime: false,
     sourceHash: '',
+    transferRef: '',
     aiAuto: false,
     userPickedType: false,
     userPickedBucket: false
   };
 }
 
+function cancelSingleAiIfRunning() {
+  if (state.singleAiAbort) {
+    try { state.singleAiAbort.abort(); } catch (_) {}
+    state.singleAiAbort = null;
+  }
+}
+
+function revokePreviewObjectUrl() {
+  if (state.previewObjectUrl) {
+    try { URL.revokeObjectURL(state.previewObjectUrl); } catch (_) {}
+    state.previewObjectUrl = null;
+  }
+}
+
+function updateCaptureSaveBtnLabel() {
+  const btn = $('btnSaveCapture');
+  const d = state.captureDraft;
+  if (!btn || !d) return;
+  const hasPhoto = !!(d.photo || d.hasPendingPhoto);
+  const rawAmt = $('capAmount').value.trim();
+  const rawNote = $('capNote').value.trim();
+  const hasMoney = !!(parseManualAmountInput(rawAmt) || (rawNote && parseQuickNote(rawNote).amount));
+  const onlineGoogle = !!(state.cfg.gasUrl && !state.cfg.demoMode && (typeof navigator === 'undefined' || navigator.onLine !== false));
+  if (hasPhoto && !hasMoney && onlineGoogle) {
+    btn.textContent = '🚀 Lưu ngay (AI tự đọc ngầm)';
+  } else {
+    btn.textContent = '✅ Lưu xong';
+  }
+}
+
 function openCaptureSheet(defaultDate = null) {
+  cancelSingleAiIfRunning();
+  revokePreviewObjectUrl();
   resetCaptureDraft(defaultDate);
   $('captureSheetTitle').textContent = 'Ghi thu chi mới';
   $('captureChooser').classList.remove('hidden');
@@ -578,11 +673,14 @@ function openCaptureSheet(defaultDate = null) {
   $('capturePhotoWrap').classList.add('hidden');
   $('captureAiPill').classList.add('hidden');
   $('capMetaEdit').classList.add('hidden');
+  $('btnSaveCapture').textContent = '✅ Lưu xong';
   $('captureBackdrop').classList.remove('hidden');
 }
 
 function closeCaptureSheet() {
   stopVoiceInput();
+  cancelSingleAiIfRunning();
+  revokePreviewObjectUrl();
   $('captureBackdrop').classList.add('hidden');
 }
 
@@ -593,6 +691,9 @@ function showCaptureFormUI() {
 
   if (d.photo && d.photo.dataUrl) {
     $('capturePhotoImg').src = d.photo.dataUrl;
+    $('capturePhotoWrap').classList.remove('hidden');
+  } else if (state.previewObjectUrl) {
+    $('capturePhotoImg').src = state.previewObjectUrl;
     $('capturePhotoWrap').classList.remove('hidden');
   } else {
     $('capturePhotoWrap').classList.add('hidden');
@@ -609,6 +710,7 @@ function showCaptureFormUI() {
   updateCaptureBucketUI();
   updateCaptureMetaStrip();
   updateCaptureAmountHint();
+  updateCaptureSaveBtnLabel();
 }
 
 function updateCaptureAmountHint() {
@@ -631,6 +733,7 @@ function updateCaptureAmountHint() {
     hint.textContent = '';
     hint.classList.add('hidden');
   }
+  updateCaptureSaveBtnLabel();
 }
 
 function updateCaptureTypeUI() {
@@ -694,36 +797,55 @@ async function fillGpsAndLocationForDraft(draft, exif) {
 
 async function handleSinglePhotoFile(file) {
   const draft = state.captureDraft;
+  if (!draft) return;
+
+  // Hiện ảnh xem trước NGAY TỨC THÌ (<50ms) trước khi nén xong
+  revokePreviewObjectUrl();
+  try {
+    state.previewObjectUrl = URL.createObjectURL(file);
+  } catch (_) {}
+  draft.hasPendingPhoto = true;
   showCaptureFormUI();
-  $('captureAiPill').textContent = '📷 Đang nén ảnh & đọc giờ/GPS gốc...';
+  $('captureAiPill').textContent = '⚡ Bấm "Lưu ngay" — AI sẽ tự đọc ngầm không cần chờ!';
   $('captureAiPill').classList.remove('hidden');
 
   try {
-    const processed = await processSelectedImage(file, 1400, 0.82);
+    draft.photoPromise = processSelectedImage(file, 1080, 0.78);
+    const processed = await draft.photoPromise;
     draft.photo = processed;
     draft.sourceHash = processed.sourceHash;
 
-    // Ưu tiên ngày giờ chụp gốc từ EXIF nếu chọn ảnh cũ trong Thư viện
+    // Ưu tiên ngày giờ chụp gốc từ EXIF nếu chọn ảnh chụp trong Thư viện
     if (processed.exif && processed.exif.dateStr) {
+      draft.hasExifTime = true;
       draft.date = processed.exif.dateStr;
       draft.time = processed.exif.timeStr || draft.time;
       draft.timestamp = processed.exif.timestamp || draft.timestamp;
     }
 
-    showCaptureFormUI();
+    if (!state.captureDraft || state.captureDraft.id !== draft.id) return;
+    $('capturePhotoImg').src = processed.dataUrl;
+    $('capDate').value = draft.date;
+    $('capTime').value = draft.time;
+    updateCaptureMetaStrip();
+    updateCaptureSaveBtnLabel();
     fillGpsAndLocationForDraft(draft, processed.exif);
 
-    // Gọi AI đọc hóa đơn / chuyển khoản nếu đang online và đã nối Google
+    // Chạy AI song song ở nền: ai muốn đứng chờ vài giây sẽ thấy tự điền; còn bấm "Lưu ngay" lúc nào cũng hủy gọi thừa & lưu tức thì!
     if (state.cfg.gasUrl && !state.cfg.demoMode && navigator.onLine !== false) {
-      $('captureAiPill').textContent = '✨ AI đang đọc số tiền & quán...';
+      cancelSingleAiIfRunning();
+      const ac = new AbortController();
+      state.singleAiAbort = ac;
+      $('captureAiPill').textContent = '✨ AI đang đọc... (hoặc bấm "Lưu ngay" bên dưới!)';
       $('captureAiPill').classList.remove('hidden');
       try {
         const ai = await parseImageRemote(state.cfg, {
           base64: processed.base64,
           mimeType: processed.mimeType,
-          note: $('capNote').value
+          note: $('capNote').value,
+          signal: ac.signal
         });
-        if (ai && ai.parsed && state.captureDraft && state.captureDraft.id === draft.id) {
+        if (ai && ai.parsed && state.captureDraft && state.captureDraft.id === draft.id && !ac.signal.aborted) {
           const p = ai.parsed;
           if (p.amount && !parseManualAmountInput($('capAmount').value)) {
             draft.amount = Number(p.amount);
@@ -745,6 +867,9 @@ async function handleSinglePhotoFile(file) {
             draft.category = p.category;
             $('capCategory').value = p.category;
           }
+          if (p.transferRef) {
+            draft.transferRef = p.transferRef;
+          }
           if (p.dateFromImage && !processed.exif.dateStr) {
             draft.date = p.dateFromImage;
             $('capDate').value = draft.date;
@@ -758,152 +883,106 @@ async function handleSinglePhotoFile(file) {
           $('captureAiPill').textContent = p.amount
             ? `✨ AI đọc xong: ${formatMoneyFull(p.amount)} — bấm Lưu là xong!`
             : '📷 Ảnh không thấy giá — gõ nhanh số tiền hoặc bấm Lưu để điền sau';
-        } else {
-          $('captureAiPill').classList.add('hidden');
         }
-      } catch (_) {
-        $('captureAiPill').textContent = '📱 Mạng yếu — bấm Lưu ngay, có 4G AI sẽ đọc bù!';
+      } catch (err) {
+        if (!err || !err.cancelled) {
+          $('captureAiPill').textContent = '⚡ Bấm "Lưu ngay" — có mạng AI sẽ tự đọc bù ở nền!';
+        }
+      } finally {
+        if (state.singleAiAbort === ac) state.singleAiAbort = null;
       }
     } else {
       $('captureAiPill').textContent = '📷 Đã lưu ảnh nét rõ — gõ nhanh số tiền (vd: 85k) rồi bấm Lưu';
     }
   } catch (err) {
+    draft.hasPendingPhoto = false;
     $('captureAiPill').classList.add('hidden');
     showToast('Không đọc được ảnh này, thử chụp lại nhé!');
   }
 }
 
+// CHỌN NHIỀU ẢNH TỪ THƯ VIỆN: Đẩy thẳng tất cả vào sổ trong ~1-2 giây → AI tự phân tích ngầm song song & nhảy tiền live!
 async function handleBatchPhotoFiles(files) {
   closeCaptureSheet();
-  state.batchItems = [];
-  $('batchTitle').textContent = `Đang đọc ${files.length} ảnh...`;
-  $('batchList').innerHTML = '<div class="hint-box">⏳ Đang nén gọn ảnh và đọc giờ chụp / GPS gốc...</div>';
-  $('batchBackdrop').classList.remove('hidden');
+  if (!files || !files.length) return;
+
+  const onlineGoogle = !!(state.cfg.gasUrl && !state.cfg.demoMode && (typeof navigator === 'undefined' || navigator.onLine !== false));
+  showToast(`⚡ Đang lưu nhanh ${files.length} ảnh vào sổ...`, 2200);
 
   const now = getLocalDateTimeNow();
+  const savedEntries = [];
+
   for (let i = 0; i < files.length; i++) {
-    $('batchTitle').textContent = `Đang xử lý ảnh ${i + 1}/${files.length}...`;
     try {
-      const processed = await processSelectedImage(files[i], 1400, 0.82);
-      const item = {
+      const processed = await processSelectedImage(files[i], 1080, 0.78);
+      const hasExifTime = !!(processed.exif && processed.exif.dateStr);
+      const entry = {
         id: makeUuid(),
-        photo: processed,
-        sourceHash: processed.sourceHash,
         date: (processed.exif && processed.exif.dateStr) || now.dateStr,
         time: (processed.exif && processed.exif.timeStr) || now.timeStr,
-        timestamp: (processed.exif && processed.exif.timestamp) || now.timestamp,
+        timestamp: (processed.exif && processed.exif.timestamp) || (now.timestamp + i),
+        hasExifTime,
+        type: 'chi',
+        amount: 0,
+        bucket: 'giadinh',
+        category: 'Khác',
+        title: onlineGoogle ? 'Đang đọc hóa đơn...' : 'Ảnh chưa điền giá',
+        note: '',
+        person: state.cfg.person || 'Hiệp',
+        locationName: '',
         lat: processed.exif ? processed.exif.lat : null,
         lng: processed.exif ? processed.exif.lng : null,
-        locationName: '',
-        type: 'chi',
-        amount: null,
-        title: '',
-        bucket: 'giadinh',
-        category: 'Khác'
-      };
-      if (item.lat != null && item.lng != null) {
-        item.locationName = await reverseGeocode(item.lat, item.lng, state.geoCache);
-      }
-      if (state.cfg.gasUrl && !state.cfg.demoMode && navigator.onLine !== false) {
-        try {
-          const ai = await parseImageRemote(state.cfg, { base64: processed.base64, mimeType: processed.mimeType });
-          if (ai && ai.parsed) {
-            if (ai.parsed.amount) item.amount = Number(ai.parsed.amount);
-            if (ai.parsed.title) item.title = ai.parsed.title;
-            if (ai.parsed.type === 'thu' || ai.parsed.type === 'chi') item.type = ai.parsed.type;
-            if (ai.parsed.bucket && BUCKET_META[ai.parsed.bucket]) item.bucket = ai.parsed.bucket;
-            if (ai.parsed.category) item.category = ai.parsed.category;
-          }
-        } catch (_) { /* lưu sau */ }
-      }
-      state.batchItems.push(item);
-      renderBatchList();
-    } catch (_) { /* bỏ ảnh lỗi */ }
-  }
-  $('batchTitle').textContent = `Đã sẵn sàng ${state.batchItems.length} ảnh`;
-  await setMeta('geoCache', state.geoCache);
-}
-
-function renderBatchList() {
-  $('batchList').innerHTML = state.batchItems.map((it, idx) => `
-    <div class="batch-item">
-      <img src="${esc(it.photo.dataUrl)}" class="batch-thumb" alt="" />
-      <div class="batch-fields">
-        <div class="batch-row">
-          <input type="text" enterkeyhint="done" class="input-sm" data-batch-amount="${idx}" value="${it.amount ? it.amount.toLocaleString('vi-VN') : ''}" placeholder="Số tiền (vd 85k)" />
-          <select class="input-sm" data-batch-bucket="${idx}">
-            <option value="giadinh" ${it.bucket === 'giadinh' ? 'selected' : ''}>🏠 Gia đình</option>
-            <option value="congviec" ${it.bucket === 'congviec' ? 'selected' : ''}>💼 Công việc</option>
-            <option value="canhan" ${it.bucket === 'canhan' ? 'selected' : ''}>👤 Cá nhân</option>
-          </select>
-        </div>
-        <input type="text" class="input-sm" data-batch-title="${idx}" value="${esc(it.title)}" placeholder="Nội dung (vd: ăn trưa, xăng...)" />
-        <div class="top-sub">🕐 ${esc(it.date)} ${esc(it.time)}${it.locationName ? ' • 📍 ' + esc(it.locationName) : ''}</div>
-      </div>
-    </div>
-  `).join('');
-  $('btnSaveBatchAll').textContent = `✅ Lưu tất cả (${state.batchItems.length} khoản)`;
-}
-
-async function saveBatchAll() {
-  if (!state.batchItems.length) return;
-  const btn = $('btnSaveBatchAll');
-  btn.disabled = true;
-  try {
-    const savedEntries = [];
-    for (let i = 0; i < state.batchItems.length; i++) {
-      const it = state.batchItems[i];
-      const amtEl = document.querySelector(`[data-batch-amount="${i}"]`);
-      const titleEl = document.querySelector(`[data-batch-title="${i}"]`);
-      const bucketEl = document.querySelector(`[data-batch-bucket="${i}"]`);
-
-      const noteVal = titleEl ? titleEl.value.trim() : it.title;
-      const parsedNote = parseQuickNote(noteVal);
-      const amount = parseManualAmountInput(amtEl ? amtEl.value : '') || parsedNote.amount || it.amount || 0;
-
-      const entry = {
-        id: it.id,
-        date: it.date,
-        time: it.time,
-        timestamp: it.timestamp,
-        type: it.type || parsedNote.type || 'chi',
-        amount,
-        bucket: (bucketEl && bucketEl.value) || it.bucket || 'giadinh',
-        category: it.category || parsedNote.category || 'Khác',
-        title: parsedNote.title || noteVal || (amount ? 'Hóa đơn ảnh' : 'Ảnh chưa điền giá'),
-        note: noteVal,
-        person: state.cfg.person || 'Hiệp',
-        locationName: it.locationName || '',
-        lat: it.lat,
-        lng: it.lng,
         photoFileId: '',
         photoUrl: '',
         hasLocalPhoto: true,
         source: 'app',
-        sourceHash: it.sourceHash,
+        sourceHash: processed.sourceHash,
+        transferRef: '',
         aiAuto: false,
-        status: amount > 0 ? 'done' : 'needs_price',
-        updatedAt: Date.now(),
+        status: 'needs_price',
+        updatedAt: Date.now() + i,
         syncState: (state.cfg.gasUrl && !state.cfg.demoMode) ? 'pending' : 'synced',
         deleted: false
       };
 
-      await savePhotoLocal(entry.id, it.photo);
-      state.photoPreviewCache.set(entry.id, it.photo.dataUrl);
+      await savePhotoLocal(entry.id, processed);
+      state.photoPreviewCache.set(entry.id, processed.dataUrl);
       savedEntries.push(entry);
       state.entries.unshift(entry);
-    }
-    await putEntriesBatch(savedEntries);
-    $('batchBackdrop').classList.add('hidden');
-    showToast(`✅ Đã lưu ${savedEntries.length} khoản!`);
-    renderAll();
-    runSync(true);
-  } catch (err) {
-    showToast('⚠️ Chưa lưu được: ' + (err && err.message ? err.message : 'Lỗi bộ nhớ trình duyệt'));
-  } finally {
-    btn.disabled = false;
+    } catch (_) { /* bỏ ảnh lỗi */ }
   }
+
+  if (!savedEntries.length) {
+    showToast('Không đọc được các ảnh vừa chọn, thử lại nhé!');
+    return;
+  }
+
+  await putEntriesBatch(savedEntries);
+
+  // Đảm bảo nhìn thấy ngay toàn bộ ảnh vừa đẩy lên tab Hôm nay
+  if (state.todayFilter !== 'all') {
+    state.todayFilter = 'all';
+    document.querySelectorAll('#todayFilterRow .chip').forEach((c) => {
+      c.classList.toggle('active', c.dataset.filter === 'all');
+    });
+  }
+  if (state.activeTab !== 'today') {
+    switchTab('today');
+  } else {
+    renderAll();
+  }
+
+  showToast(
+    onlineGoogle
+      ? `⚡ Đã đẩy ${savedEntries.length} ảnh vào sổ — AI đang tự đọc tiền & quán ngầm!`
+      : `✅ Đã lưu ${savedEntries.length} ảnh trên máy!`,
+    3200
+  );
+  runSync(true);
 }
+
+function renderBatchList() {}
+async function saveBatchAll() {}
 
 async function saveSingleCapture() {
   const d = state.captureDraft;
@@ -911,6 +990,9 @@ async function saveSingleCapture() {
 
   const btn = $('btnSaveCapture');
   if (btn.disabled) return;
+
+  // Hủy ngay lệnh parseImage đang chạy dở (nếu có) để dồn băng thông cho 1 lệnh upsertEntry duy nhất!
+  cancelSingleAiIfRunning();
 
   const rawAmt = $('capAmount').value.trim();
   const rawNote = $('capNote').value.trim();
@@ -935,7 +1017,7 @@ async function saveSingleCapture() {
   }
 
   // Nếu không có ảnh AND không có tiền AND không có ghi chú thì nhắc nhẹ
-  if (!d.photo && !amount && !inferredNoteText) {
+  if (!d.photo && !d.hasPendingPhoto && !amount && !inferredNoteText) {
     showToast('Nhập số tiền hoặc ghi chú ngắn rồi bấm Lưu nhé!');
     $('capAmount').focus();
     return;
@@ -943,19 +1025,35 @@ async function saveSingleCapture() {
 
   btn.disabled = true;
   try {
+    // Nếu bấm Lưu siêu nhanh lúc ảnh đang nén dở (<0.2s) thì chờ nốt nén xong
+    if (!d.photo && d.photoPromise) {
+      d.photo = await d.photoPromise;
+      if (d.photo) {
+        d.sourceHash = d.photo.sourceHash;
+        if (d.photo.exif && d.photo.exif.dateStr) {
+          d.hasExifTime = true;
+          d.date = d.photo.exif.dateStr;
+          d.time = d.photo.exif.timeStr || d.time;
+          d.timestamp = d.photo.exif.timestamp || d.timestamp;
+        }
+      }
+    }
+
+    const onlineGoogle = !!(state.cfg.gasUrl && !state.cfg.demoMode && (typeof navigator === 'undefined' || navigator.onLine !== false));
     const entryDate = $('capDate').value || d.date;
     const entry = {
       id: d.id,
       date: entryDate,
       time: $('capTime').value || d.time,
       timestamp: d.timestamp || Date.now(),
+      hasExifTime: !!d.hasExifTime,
       type: finalType,
       amount: amount || 0,
       bucket: finalBucket,
       category: $('capCategory').value.trim() || activeParsed.category || (finalType === 'thu' ? 'Thu nhập Job' : 'Khác'),
       title: inferredNoteText
         ? (activeParsed.title || inferredNoteText)
-        : (d.title || (amount ? (finalType === 'thu' ? 'Thu nhập' : 'Chi tiêu') : 'Ảnh chưa điền giá')),
+        : (d.title || (amount ? (finalType === 'thu' ? 'Thu nhập' : 'Chi tiêu') : (onlineGoogle && d.photo ? 'Đang đọc hóa đơn...' : 'Ảnh chưa điền giá'))),
       note: inferredNoteText,
       person: state.cfg.person || 'Hiệp',
       locationName: $('capLocation').value.trim() || d.locationName || '',
@@ -966,6 +1064,7 @@ async function saveSingleCapture() {
       hasLocalPhoto: !!d.photo,
       source: 'app',
       sourceHash: d.sourceHash || '',
+      transferRef: d.transferRef || '',
       aiAuto: false,
       status: amount > 0 ? 'done' : 'needs_price',
       updatedAt: Date.now(),
@@ -1009,7 +1108,7 @@ async function saveSingleCapture() {
       : '';
     showToast(
       entry.status === 'needs_price'
-        ? `✅ Đã lưu ảnh${shortDate} (chờ điền giá sau)!`
+        ? (onlineGoogle ? `⚡ Đã lưu ảnh${shortDate} — AI đang tự đọc ngầm!` : `✅ Đã lưu ảnh${shortDate} (chờ điền giá sau)!`)
         : `✅ Đã lưu ${formatMoneyFull(entry.amount)}${shortDate}!`
     );
     renderAll();
@@ -1588,6 +1687,7 @@ function bindEvents() {
     if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); $('btnSaveConnection').click(); }
   });
   $('btnUpdateDetail').onclick = saveDetailChanges;
+  if ($('btnUpdateDetailTop')) $('btnUpdateDetailTop').onclick = saveDetailChanges;
   $('btnDeleteDetail').onclick = deleteDetailEntry;
 
   // Tự đồng bộ khi có mạng lại hoặc quay lại app

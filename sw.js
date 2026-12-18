@@ -1,17 +1,17 @@
-const CACHE_NAME = 'so-thu-chi-v4';
+const CACHE_NAME = 'so-thu-chi-v5';
 const ASSETS = [
   './',
   './index.html',
-  './styles.css?v=4',
+  './styles.css?v=5',
   './manifest.json',
   './icon.svg',
   './icon-180.png',
   './icon-512.png',
-  './js/storage.js?v=4',
-  './js/vn-parser.js?v=4',
-  './js/media.js?v=4',
-  './js/api.js?v=4',
-  './js/app.js?v=4'
+  './js/storage.js?v=5',
+  './js/vn-parser.js?v=5',
+  './js/media.js?v=5',
+  './js/api.js?v=5',
+  './js/app.js?v=5'
 ];
 
 self.addEventListener('install', (event) => {

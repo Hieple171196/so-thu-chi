@@ -105,7 +105,7 @@ button {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: calc(var(--safe-top) + 12px) 16px 12px;
+  padding: calc(max(var(--safe-top), 8px) + 10px) 16px 12px;
   background: var(--surface);
   border-bottom: 1px solid var(--border);
   flex-shrink: 0;
@@ -151,6 +151,9 @@ button {
   font-size: 12px;
   color: var(--text-3);
   font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .sync-btn {
@@ -323,6 +326,30 @@ button {
   color: #FFFFFF;
 }
 
+/* ===== AI BACKGROUND QUEUE BANNER ===== */
+.ai-queue-banner {
+  background: var(--primary-soft);
+  border: 1.5px solid var(--primary);
+  border-radius: var(--radius-md);
+  padding: 10px 14px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--primary);
+}
+
+.ai-queue-dot {
+  display: inline-block;
+  animation: pulseSoft 1.2s ease-in-out infinite;
+}
+
+@keyframes pulseSoft {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.9); }
+}
+
 /* ===== PENDING PRICE BANNER ===== */
 .pending-banner {
   background: var(--warn-soft);
@@ -398,6 +425,11 @@ button {
   background: var(--warn-soft);
 }
 
+.entry-card.ai-reading {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+}
+
 .entry-thumb {
   width: 68px;
   height: 68px;
@@ -436,12 +468,14 @@ button {
 }
 
 .entry-title {
-  font-size: 16px;
+  font-size: 15px;
   font-weight: 800;
   color: var(--text);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  line-height: 1.3;
 }
 
 .entry-amount {
@@ -454,6 +488,7 @@ button {
 .entry-amount.income { color: var(--income); }
 .entry-amount.expense { color: var(--expense); }
 .entry-amount.pending { color: var(--warn); font-size: 14px; }
+.entry-amount.reading { color: var(--primary); font-size: 13px; }
 
 .entry-meta {
   display: flex;
@@ -1043,6 +1078,23 @@ button {
   font-weight: 800;
 }
 
+.sheet-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.btn-save-top {
+  height: 40px;
+  padding: 0 14px;
+  border-radius: 999px;
+  background: var(--primary);
+  color: #FFFFFF;
+  font-size: 14px;
+  font-weight: 800;
+  white-space: nowrap;
+}
+
 .close-btn {
   width: 40px;
   height: 40px;
@@ -1314,7 +1366,7 @@ button {
 /* Full photo viewer in detail modal */
 .detail-photo {
   width: 100%;
-  max-height: 320px;
+  max-height: 200px;
   object-fit: contain;
   border-radius: 16px;
   background: #0F172A;

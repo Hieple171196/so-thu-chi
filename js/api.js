@@ -1,7 +1,12 @@
 // js/api.js — Giao tiếp với Google Apps Script (POST text/plain không lỗi CORS trên iPhone Safari) & hàng đợi đồng bộ offline
 
-async function postGas(gasUrl, payload, timeoutMs = 25000) {
+async function postGas(gasUrl, payload, timeoutMs = 25000, externalSignal = null) {
   const controller = new AbortController();
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) controller.abort();
+    else externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+  }
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const res = await fetch(gasUrl, {
@@ -11,6 +16,7 @@ async function postGas(gasUrl, payload, timeoutMs = 25000) {
       signal: controller.signal
     });
     clearTimeout(timer);
+    if (externalSignal) externalSignal.removeEventListener('abort', onExternalAbort);
     if (!res.ok) {
       throw new Error(`Lỗi kết nối máy chủ (${res.status})`);
     }
@@ -27,7 +33,13 @@ async function postGas(gasUrl, payload, timeoutMs = 25000) {
     return json;
   } catch (err) {
     clearTimeout(timer);
+    if (externalSignal) externalSignal.removeEventListener('abort', onExternalAbort);
     if (err && err.name === 'AbortError') {
+      if (externalSignal && externalSignal.aborted) {
+        const cancelled = new Error('Cancelled');
+        cancelled.cancelled = true;
+        throw cancelled;
+      }
       throw new Error('Mạng quá chậm, đã lưu cục bộ trên máy để đồng bộ sau.');
     }
     throw err;
@@ -38,7 +50,7 @@ export async function pingServer(gasUrl, pin) {
   return postGas(gasUrl, { action: 'ping', pin }, 12000);
 }
 
-export async function parseImageRemote(cfg, { base64, mimeType, note }) {
+export async function parseImageRemote(cfg, { base64, mimeType, note, signal }) {
   if (!cfg || !cfg.gasUrl || cfg.demoMode) return null;
   if (typeof navigator !== 'undefined' && navigator.onLine === false) return null;
   return postGas(cfg.gasUrl, {
@@ -47,7 +59,7 @@ export async function parseImageRemote(cfg, { base64, mimeType, note }) {
     base64,
     mimeType: mimeType || 'image/jpeg',
     note: note || ''
-  }, 28000);
+  }, 28000, signal);
 }
 
 export async function saveSettingsRemote(cfg, settings) {
@@ -60,7 +72,9 @@ export async function saveSettingsRemote(cfg, settings) {
   }, 12000);
 }
 
-export async function syncAllWithServer({ cfg, localEntries, getPhotoLocal, putEntry, deleteEntryLocal, todayStr }) {
+export async function syncAllWithServer({
+  cfg, localEntries, getPhotoLocal, putEntry, deleteEntryLocal, todayStr, onItemSynced, onProgress
+}) {
   if (!cfg || !cfg.gasUrl || cfg.demoMode) {
     return { skipped: true, entries: localEntries, todayJobs: [] };
   }
@@ -70,51 +84,102 @@ export async function syncAllWithServer({ cfg, localEntries, getPhotoLocal, putE
 
   let pushed = 0;
   const pushedIds = new Set();
+  const touchedDates = new Set();
 
-  // 1. Đẩy các khoản mới/sửa đang chờ đồng bộ
+  // 1. Đẩy các khoản mới/sửa đang chờ đồng bộ (chạy song song 2 ảnh/lượt, cập nhật giao diện NGAY từng ảnh xong!)
   const pendingUpserts = (localEntries || []).filter((e) => e.syncState === 'pending');
-  for (const item of pendingUpserts) {
-    let photoBase64 = '';
-    let photoMimeType = 'image/jpeg';
-    if (item.hasLocalPhoto && !item.photoFileId) {
-      const p = await getPhotoLocal(item.id);
-      if (p && p.base64) {
-        photoBase64 = p.base64;
-        photoMimeType = p.mimeType || 'image/jpeg';
+  const totalUpserts = pendingUpserts.length;
+  let doneUpserts = 0;
+
+  if (totalUpserts > 0 && typeof onProgress === 'function') {
+    onProgress({ done: 0, total: totalUpserts });
+  }
+
+  const concurrency = Math.min(3, Math.max(1, totalUpserts));
+  let cursor = 0;
+  let firstError = null;
+
+  const worker = async () => {
+    while (cursor < totalUpserts) {
+      const idx = cursor++;
+      const item = pendingUpserts[idx];
+      try {
+        let photoBase64 = '';
+        let photoMimeType = 'image/jpeg';
+        if (item.hasLocalPhoto && !item.photoFileId) {
+          const p = await getPhotoLocal(item.id);
+          if (p && p.base64) {
+            photoBase64 = p.base64;
+            photoMimeType = p.mimeType || 'image/jpeg';
+          }
+        }
+        const res = await postGas(cfg.gasUrl, {
+          action: 'upsertEntry',
+          pin: cfg.pin,
+          entry: item,
+          photoBase64,
+          photoMimeType,
+          autoParseIfMissingAmount: !!(photoBase64 && (!item.amount || item.status === 'needs_price')),
+          skipCalendarRebuild: totalUpserts > 1
+        }, 35000);
+
+        if (res && res.entry) {
+          const syncedItem = {
+            ...item,
+            ...res.entry,
+            syncState: 'synced'
+          };
+          await putEntry(syncedItem);
+          pushedIds.add(item.id);
+          if (syncedItem.date) touchedDates.add(syncedItem.date);
+          if (item.date) touchedDates.add(item.date);
+          pushed += 1;
+          doneUpserts += 1;
+          if (typeof onItemSynced === 'function') onItemSynced(syncedItem, { done: doneUpserts, total: totalUpserts });
+        }
+      } catch (err) {
+        if (!firstError) firstError = err;
+        doneUpserts += 1;
+        if (typeof onProgress === 'function') onProgress({ done: doneUpserts, total: totalUpserts });
       }
     }
-    const res = await postGas(cfg.gasUrl, {
-      action: 'upsertEntry',
-      pin: cfg.pin,
-      entry: item,
-      photoBase64,
-      photoMimeType,
-      autoParseIfMissingAmount: !!(photoBase64 && (!item.amount || item.status === 'needs_price'))
-    }, 30000);
+  };
 
-    if (res && res.entry) {
-      await putEntry({
-        ...item,
-        ...res.entry,
-        syncState: 'synced'
-      });
-      pushedIds.add(item.id);
-      pushed += 1;
-    }
+  if (totalUpserts > 0) {
+    await Promise.all(Array.from({ length: concurrency }, () => worker()));
+  }
+
+  // Nếu vừa đẩy lô nhiều ảnh (skipCalendarRebuild=true) → rebuild Google Calendar ĐÚNG 1 LẦN cho các ngày thay đổi
+  if (totalUpserts > 1 && touchedDates.size > 0) {
+    try {
+      await postGas(cfg.gasUrl, {
+        action: 'rebuildCalendar',
+        pin: cfg.pin,
+        dates: Array.from(touchedDates)
+      }, 18000);
+    } catch (_) { /* không làm gián đoạn nếu backend cũ chưa có action rebuildCalendar */ }
   }
 
   // 2. Đẩy các khoản đã xóa lúc mất mạng
   const pendingDeletes = (localEntries || []).filter((e) => e.syncState === 'pending_delete');
   for (const item of pendingDeletes) {
-    await postGas(cfg.gasUrl, {
-      action: 'deleteEntry',
-      pin: cfg.pin,
-      id: item.id,
-      date: item.date
-    }, 15000);
-    await deleteEntryLocal(item.id);
-    pushedIds.add(item.id);
-    pushed += 1;
+    try {
+      await postGas(cfg.gasUrl, {
+        action: 'deleteEntry',
+        pin: cfg.pin,
+        id: item.id,
+        date: item.date
+      }, 15000);
+      await deleteEntryLocal(item.id);
+      pushedIds.add(item.id);
+      pushed += 1;
+    } catch (err) {
+      if (!firstError) firstError = err;
+    }
+  }
+
+  if (firstError && pushed === 0 && (totalUpserts > 0 || pendingDeletes.length > 0)) {
+    throw firstError;
   }
 
   // 3. Kéo danh sách mới nhất (cả 2 vợ chồng + AI Shortcuts) + gợi ý lịch quay hôm nay
