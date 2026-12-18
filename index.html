@@ -1,0 +1,447 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#F6F8FB" id="metaThemeColor" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="Sổ Thu Chi" />
+  <title>Sổ Thu Chi Nhà Mình</title>
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" href="./icon.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" sizes="180x180" href="./icon-180.png" />
+  <link rel="stylesheet" href="./styles.css?v=3" />
+  <script>
+    // Vá chiều cao chuẩn trên iPhone mở từ Màn hình chính (standalone)
+    (function () {
+      function fit() {
+        var standalone = window.navigator.standalone === true || (window.matchMedia && matchMedia('(display-mode: standalone)').matches);
+        if (!standalone) return;
+        var portrait = window.innerHeight >= window.innerWidth;
+        var h = Math.max(window.innerHeight, portrait ? Math.max(screen.height, screen.width) : Math.min(screen.height, screen.width));
+        document.documentElement.style.setProperty('--app-h', h + 'px');
+      }
+      fit();
+      window.addEventListener('resize', fit);
+      window.addEventListener('orientationchange', function () { setTimeout(fit, 300); });
+    })();
+  </script>
+</head>
+<body>
+  <!-- Toast thông báo gọn -->
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <!-- Màn hình Khóa / Cài đặt lần đầu -->
+  <section id="gateOverlay" class="gate-overlay hidden" aria-label="Đăng nhập Sổ Thu Chi">
+    <div class="gate-card">
+      <img src="./icon-180.png" alt="Sổ Thu Chi" class="gate-logo" />
+      <h1 class="gate-title">Sổ Thu Chi Nhà Mình</h1>
+      <p id="gateSubtitle" class="gate-sub">Chọn tên và nhập mã PIN gia đình (chỉ cần nhập 1 lần)</p>
+
+      <div class="field-group">
+        <span class="field-label">1. Ai đang dùng máy này?</span>
+        <div class="person-grid">
+          <button type="button" class="person-card selected" data-gate-person="Hiệp" id="gatePersonHiep">
+            <span>👨</span>
+            <span>Tôi là Hiệp</span>
+          </button>
+          <button type="button" class="person-card" data-gate-person="Vợ" id="gatePersonVo">
+            <span>👩</span>
+            <span>Tôi là Vợ</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="field-group" id="gateUrlGroup">
+        <label class="field-label" for="gateGasUrl">2. Link kết nối Google Apps Script</label>
+        <input id="gateGasUrl" type="url" class="input-box" placeholder="https://script.google.com/macros/s/.../exec" autocomplete="off" />
+      </div>
+
+      <div class="field-group">
+        <label class="field-label" for="gatePin">3. Mã PIN gia đình</label>
+        <input id="gatePin" type="password" inputmode="numeric" maxlength="12" class="input-box" placeholder="Nhập mã PIN (vd: 123456)" autocomplete="off" />
+      </div>
+
+      <div id="gateError" class="error-text hidden"></div>
+
+      <button type="button" id="btnGateLogin" class="btn-primary-big">🔓 Mở Sổ Thu Chi</button>
+      <button type="button" id="btnGateDemo" class="btn-soft-big">✨ Dùng thử ngay trên máy (chưa cần cài Google)</button>
+    </div>
+  </section>
+
+  <!-- Khung App Chính -->
+  <div id="appShell" class="app-shell">
+    <header class="top-bar">
+      <div class="top-left">
+        <button type="button" id="btnQuickPerson" class="avatar-pill" title="Chạm để đổi nhanh Hiệp / Vợ">👨 Hiệp</button>
+        <div class="top-title-wrap">
+          <h1 class="top-title" id="headerTitle">Hôm nay</h1>
+          <div class="top-sub" id="headerSub">Sổ Thu Chi Nhà Mình</div>
+        </div>
+      </div>
+      <button type="button" id="btnSyncNow" class="sync-btn" title="Đồng bộ với Google Sheets & Lịch">
+        <span class="sync-icon">☁️</span>
+        <span id="syncText">Đồng bộ</span>
+      </button>
+    </header>
+
+    <!-- Hidden File Inputs cho iPhone Camera & Thư viện -->
+    <input id="cameraInput" type="file" accept="image/*" capture="environment" hidden />
+    <input id="libraryInput" type="file" accept="image/*" multiple hidden />
+
+    <main class="main-area" id="mainScroll">
+      <div id="inAppBrowserBanner" class="inapp-banner hidden">
+        <span>💡 Đang mở trong Zalo/app chat — bấm <strong>⋯</strong> góc trên phải → <strong>Mở bằng Safari</strong> để thêm ra Màn hình chính & dùng mượt nhất!</span>
+        <button type="button" id="btnDismissInApp" class="inapp-close" aria-label="Đóng">✕</button>
+      </div>
+      <!-- TAB 1: HÔM NAY -->
+      <section id="view-today" class="tab-view">
+        <div class="hero-card">
+          <div class="hero-head">
+            <span class="hero-date" id="todayDateLabel">Hôm nay</span>
+            <span class="hero-count" id="todayCountLabel">0 khoản</span>
+          </div>
+          <div class="hero-grid">
+            <div class="money-box income">
+              <div class="money-label">🟢 Thu vào</div>
+              <div class="money-value" id="todayIncomeVal">0đ</div>
+            </div>
+            <div class="money-box expense">
+              <div class="money-label">🔴 Chi ra</div>
+              <div class="money-value" id="todayExpenseVal">0đ</div>
+            </div>
+          </div>
+          <div class="hero-net">
+            <span>Còn dư hôm nay</span>
+            <span id="todayNetVal" class="net-pos">0đ</span>
+          </div>
+        </div>
+
+        <!-- Nhắc nhở ảnh chưa có giá -->
+        <div id="pendingPriceBanner" class="pending-banner hidden">
+          <div>
+            <div class="pending-banner-text" id="pendingPriceText">⏳ Có 1 ảnh chưa điền giá</div>
+            <div class="pending-banner-sub">Chạm để điền nhanh 1 con số là xong</div>
+          </div>
+          <button type="button" id="btnOpenFirstPending" class="pending-banner-btn">Điền ngay</button>
+        </div>
+
+        <!-- Bộ lọc nhanh -->
+        <div class="filter-row" id="todayFilterRow">
+          <button type="button" class="chip active" data-filter="all">Tất cả</button>
+          <button type="button" class="chip" data-filter="giadinh">🏠 Gia đình</button>
+          <button type="button" class="chip" data-filter="congviec">💼 Công việc</button>
+          <button type="button" class="chip" data-filter="canhan">👤 Cá nhân</button>
+          <button type="button" class="chip" data-filter="Hiệp">👨 Hiệp</button>
+          <button type="button" class="chip" data-filter="Vợ">👩 Vợ</button>
+        </div>
+
+        <div class="section-label" id="todayListHeading">Các khoản hôm nay</div>
+        <div id="todayList" class="entry-list"></div>
+      </section>
+
+      <!-- TAB 2: LỊCH THÁNG -->
+      <section id="view-calendar" class="tab-view hidden">
+        <div class="cal-header">
+          <button type="button" id="btnCalPrev" class="cal-nav-btn" aria-label="Tháng trước">‹</button>
+          <div class="cal-month-title" id="calMonthTitle">Tháng 12 / 2026</div>
+          <button type="button" id="btnCalNext" class="cal-nav-btn" aria-label="Tháng sau">›</button>
+        </div>
+
+        <div class="cal-card">
+          <div class="cal-weekdays">
+            <span>T2</span><span>T3</span><span>T4</span><span>T5</span><span>T6</span><span>T7</span><span>CN</span>
+          </div>
+          <div id="calGrid" class="cal-grid"></div>
+        </div>
+
+        <div class="cal-day-head">
+          <div class="section-label" id="calSelectedTitle">Ngày đã chọn</div>
+          <button type="button" id="btnAddForSelectedDate" class="btn-small-primary">+ Ghi ngày này</button>
+        </div>
+        <div id="calDayList" class="entry-list"></div>
+      </section>
+
+      <!-- TAB 3: THỐNG KÊ -->
+      <section id="view-stats" class="tab-view hidden">
+        <div class="seg-control" id="statsPeriodControl">
+          <button type="button" class="seg-btn" data-period="day">Ngày</button>
+          <button type="button" class="seg-btn" data-period="week">Tuần</button>
+          <button type="button" class="seg-btn active" data-period="month">Tháng</button>
+        </div>
+
+        <div class="hero-card">
+          <div class="hero-head">
+            <span class="hero-date" id="statsRangeLabel">Tháng này</span>
+            <span class="hero-count" id="statsCountLabel">0 khoản</span>
+          </div>
+          <div class="hero-grid">
+            <div class="money-box income">
+              <div class="money-label">🟢 Tổng thu</div>
+              <div class="money-value" id="statsIncomeVal">0đ</div>
+            </div>
+            <div class="money-box expense">
+              <div class="money-label">🔴 Tổng chi</div>
+              <div class="money-value" id="statsExpenseVal">0đ</div>
+            </div>
+          </div>
+          <div class="hero-net">
+            <span>Còn dư kỳ này</span>
+            <span id="statsNetVal" class="net-pos">0đ</span>
+          </div>
+        </div>
+
+        <div id="statsGoalCard" class="stat-card hidden">
+          <h2 class="stat-card-title">🎯 Hạn mức & Mục tiêu tháng</h2>
+          <div id="statsGoalBars"></div>
+        </div>
+
+        <div class="stat-card">
+          <h2 class="stat-card-title">📂 Chia theo 3 ngăn</h2>
+          <div id="statsBucketBars"></div>
+        </div>
+
+        <div class="stat-card">
+          <h2 class="stat-card-title">👫 Chi tiêu: Hiệp vs Vợ</h2>
+          <div id="statsPersonBars"></div>
+        </div>
+
+        <div class="stat-card">
+          <h2 class="stat-card-title">🏷 Danh mục chi nhiều nhất</h2>
+          <div id="statsCategoryBars"></div>
+        </div>
+
+        <button type="button" id="btnExportCsv" class="btn-outline-full">📥 Tải file Excel (CSV) lưu về máy tính / SSD</button>
+      </section>
+
+      <!-- TAB 4: CÀI ĐẶT -->
+      <section id="view-settings" class="tab-view hidden">
+        <div class="setting-group">
+          <h2 class="setting-title">👤 Người dùng & Giao diện</h2>
+          <div class="person-grid">
+            <button type="button" class="person-card" data-setting-person="Hiệp" id="setPersonHiep">
+              <span>👨</span><span>Hiệp</span>
+            </button>
+            <button type="button" class="person-card" data-setting-person="Vợ" id="setPersonVo">
+              <span>👩</span><span>Vợ</span>
+            </button>
+          </div>
+          <div class="setting-row">
+            <div>
+              <strong>🌙 Chế độ Tối (Dark Mode)</strong>
+              <div class="top-sub">Dịu mắt khi xem ban đêm</div>
+            </div>
+            <button type="button" id="btnToggleDark" class="switch-btn" aria-label="Bật tắt chế độ tối"></button>
+          </div>
+        </div>
+
+        <div class="setting-group">
+          <h2 class="setting-title">🎯 Hạn mức & Mục tiêu tháng (tùy chọn)</h2>
+          <div class="field-group">
+            <label class="field-label" for="inputFamilyBudget">🏠 Hạn mức chi Gia đình / tháng (để trống nếu không cần)</label>
+            <input id="inputFamilyBudget" type="text" enterkeyhint="done" class="input-box" placeholder="vd: 15tr hoặc 15000000" />
+          </div>
+          <div class="field-group">
+            <label class="field-label" for="inputJobTarget">💼 Mục tiêu thu nhập Công việc / tháng</label>
+            <input id="inputJobTarget" type="text" enterkeyhint="done" class="input-box" placeholder="vd: 40tr hoặc 40000000" />
+          </div>
+          <button type="button" id="btnSaveGoals" class="btn-primary-big">💾 Lưu hạn mức & mục tiêu</button>
+        </div>
+
+        <div class="setting-group">
+          <h2 class="setting-title">☁️ Kết nối Google & Mời Vợ cài nhanh</h2>
+          <div class="field-group">
+            <label class="field-label" for="inputGasUrl">Link Google Apps Script</label>
+            <input id="inputGasUrl" type="url" class="input-box" placeholder="https://script.google.com/macros/s/.../exec" />
+          </div>
+          <div class="field-group">
+            <label class="field-label" for="inputPinSetting">Mã PIN gia đình</label>
+            <input id="inputPinSetting" type="password" inputmode="numeric" class="input-box" placeholder="Nhập mã PIN đã cài trên Google" />
+          </div>
+          <button type="button" id="btnSaveConnection" class="btn-primary-big">🔄 Lưu & Kết nối Google</button>
+          <button type="button" id="btnCopyWifeLink" class="btn-soft-big">📲 Copy link cài nhanh gửi cho Vợ</button>
+          <div class="hint-box">
+            <strong>📅 Chia sẻ Lịch Google cho Vợ:</strong><br/>
+            Trên máy tính mở Google Calendar → tìm lịch phụ <strong>💰 Thu Chi</strong> ở cột trái → bấm dấu <code>⋮</code> → <em>Cài đặt và chia sẻ</em> → thêm Gmail của Vợ là xong!
+          </div>
+        </div>
+
+        <div class="setting-group">
+          <h2 class="setting-title">🔒 An toàn & Trạng thái</h2>
+          <div id="syncStatusBox" class="hint-box">Chưa kiểm tra đồng bộ.</div>
+          <button type="button" id="btnLockApp" class="btn-danger-big">🔒 Khóa màn hình PIN</button>
+        </div>
+      </section>
+    </main>
+
+    <!-- Thanh điều hướng dưới cùng + Nút Chụp 📷 to ở giữa -->
+    <nav class="bottom-nav" aria-label="Điều hướng chính">
+      <button type="button" class="nav-btn active" data-tab="today">
+        <span class="nav-ico">📋</span>
+        <span>Hôm nay</span>
+      </button>
+      <button type="button" class="nav-btn" data-tab="calendar">
+        <span class="nav-ico">📅</span>
+        <span>Lịch</span>
+      </button>
+      <div class="fab-wrap">
+        <button type="button" id="btnOpenCapture" class="fab-camera" aria-label="Chụp ảnh hoặc ghi thu chi">📷</button>
+      </div>
+      <button type="button" class="nav-btn" data-tab="stats">
+        <span class="nav-ico">📊</span>
+        <span>Thống kê</span>
+      </button>
+      <button type="button" class="nav-btn" data-tab="settings">
+        <span class="nav-ico">⚙️</span>
+        <span>Cài đặt</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- BOTTOM SHEET 1: CHỤP ẢNH / GHI NHANH -->
+  <div id="captureBackdrop" class="sheet-backdrop hidden" role="dialog" aria-modal="true" aria-label="Ghi thu chi mới">
+    <div class="sheet">
+      <div class="sheet-handle"></div>
+      <div class="sheet-head">
+        <h2 class="sheet-title" id="captureSheetTitle">Ghi thu chi mới</h2>
+        <button type="button" class="close-btn" id="btnCloseCapture" aria-label="Đóng">✕</button>
+      </div>
+
+      <!-- Bước chọn nhanh 3 cách nhập -->
+      <div id="captureChooser" class="capture-choices">
+        <button type="button" id="btnChoiceCamera" class="capture-choice-btn primary">
+          <span class="capture-choice-ico">📷</span>
+          <div>
+            <div class="capture-choice-title">Chụp ảnh mới</div>
+            <div class="capture-choice-sub">Mở Camera chụp hóa đơn, đồ ăn (không làm rác Thư viện)</div>
+          </div>
+        </button>
+        <button type="button" id="btnChoiceLibrary" class="capture-choice-btn">
+          <span class="capture-choice-ico">🖼</span>
+          <div>
+            <div class="capture-choice-title">Chọn ảnh từ Thư viện</div>
+            <div class="capture-choice-sub">Chọn 1 hoặc nhiều ảnh bill / chuyển khoản (tự đọc giờ & GPS)</div>
+          </div>
+        </button>
+        <button type="button" id="btnChoiceText" class="capture-choice-btn">
+          <span class="capture-choice-ico">✏️</span>
+          <div>
+            <div class="capture-choice-title">Ghi nhanh không cần ảnh</div>
+            <div class="capture-choice-sub">Gõ hoặc bấm micro nói tiếng Việt (vd: gửi xe 5k)</div>
+          </div>
+        </button>
+      </div>
+
+      <!-- Biểu mẫu nhập gọn tối đa 2 chạm -->
+      <div id="captureForm" class="hidden" style="display:flex;flex-direction:column;gap:12px;">
+        <div id="capturePhotoWrap" class="photo-preview-wrap hidden">
+          <img id="capturePhotoImg" alt="Ảnh hóa đơn" />
+          <div id="captureAiPill" class="ai-pill hidden">✨ AI đang đọc hóa đơn...</div>
+        </div>
+
+        <div class="type-toggle">
+          <button type="button" id="btnTypeChi" class="type-btn active-chi">🔴 Chi ra</button>
+          <button type="button" id="btnTypeThu" class="type-btn">🟢 Thu vào</button>
+        </div>
+
+        <input id="capAmount" type="text" enterkeyhint="done" class="amount-input" placeholder="Nhập tiền (vd: 85k, 3.5tr)" autocomplete="off" />
+        <div id="capAmountHint" class="amount-hint hidden"></div>
+
+        <div class="note-row">
+          <input id="capNote" type="text" enterkeyhint="done" class="input-box" placeholder="Ghi chú (vd: cơm tấm 85k, cà phê...)" autocomplete="off" />
+          <button type="button" id="btnVoiceMic" class="mic-btn" title="Bấm để nói tiếng Việt">🎙</button>
+        </div>
+
+        <!-- Gợi ý tên lịch quay khi chọn + Thu & Công việc -->
+        <div id="capJobsWrap" class="hidden">
+          <div class="field-label" style="margin-bottom:6px;">📅 Gợi ý lịch quay hôm nay (chạm để chọn nhanh):</div>
+          <div id="capJobsChips" class="job-chips"></div>
+        </div>
+
+        <div class="bucket-grid" id="capBucketGrid">
+          <button type="button" class="bucket-btn active" data-bucket="giadinh">
+            <span>🏠</span><span>Gia đình</span>
+          </button>
+          <button type="button" class="bucket-btn" data-bucket="congviec">
+            <span>💼</span><span>Công việc</span>
+          </button>
+          <button type="button" class="bucket-btn" data-bucket="canhan">
+            <span>👤</span><span>Cá nhân</span>
+          </button>
+        </div>
+
+        <div class="meta-strip" id="capMetaStrip">
+          <span id="capMetaText">🕐 Đang lấy giờ & địa điểm...</span>
+          <button type="button" id="btnToggleMetaEdit" style="color:var(--primary);font-weight:800;">Sửa</button>
+        </div>
+
+        <div id="capMetaEdit" class="hidden" style="display:flex;flex-direction:column;gap:8px;">
+          <div class="meta-edit-grid">
+            <input id="capDate" type="date" class="input-box" />
+            <input id="capTime" type="time" class="input-box" />
+          </div>
+          <input id="capLocation" type="text" class="input-box" placeholder="Địa điểm (tự điền từ GPS)" />
+          <input id="capCategory" type="text" class="input-box" placeholder="Danh mục (vd: Ăn uống, Cà phê...)" />
+        </div>
+
+        <button type="button" id="btnSaveCapture" class="btn-primary-big">✅ Lưu xong</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- BOTTOM SHEET 2: NHẬP NHIỀU ẢNH TỪ THƯ VIỆN -->
+  <div id="batchBackdrop" class="sheet-backdrop hidden" role="dialog" aria-modal="true" aria-label="Nhập nhiều ảnh">
+    <div class="sheet">
+      <div class="sheet-handle"></div>
+      <div class="sheet-head">
+        <h2 class="sheet-title" id="batchTitle">Đang xử lý nhiều ảnh...</h2>
+        <button type="button" class="close-btn" id="btnCloseBatch" aria-label="Đóng">✕</button>
+      </div>
+      <div id="batchList" style="display:flex;flex-direction:column;gap:10px;"></div>
+      <button type="button" id="btnSaveBatchAll" class="btn-primary-big">✅ Lưu tất cả</button>
+    </div>
+  </div>
+
+  <!-- BOTTOM SHEET 3: CHI TIẾT / SỬA / XÓA KHOẢN -->
+  <div id="detailBackdrop" class="sheet-backdrop hidden" role="dialog" aria-modal="true" aria-label="Chi tiết khoản thu chi">
+    <div class="sheet">
+      <div class="sheet-handle"></div>
+      <div class="sheet-head">
+        <h2 class="sheet-title">Chi tiết khoản ghi</h2>
+        <button type="button" class="close-btn" id="btnCloseDetail" aria-label="Đóng">✕</button>
+      </div>
+
+      <img id="detPhoto" class="detail-photo hidden" alt="Ảnh chứng từ" />
+      <a id="detDriveLink" href="#" target="_blank" rel="noopener" class="btn-soft-big hidden" style="text-decoration:none;">🔗 Mở ảnh gốc trên Google Drive</a>
+
+      <div class="type-toggle">
+        <button type="button" id="detTypeChi" class="type-btn">🔴 Chi ra</button>
+        <button type="button" id="detTypeThu" class="type-btn">🟢 Thu vào</button>
+      </div>
+
+      <input id="detAmount" type="text" enterkeyhint="done" class="amount-input" placeholder="Nhập số tiền (vd: 85k, 3.5tr)" />
+      <input id="detTitle" type="text" enterkeyhint="done" class="input-box" placeholder="Nội dung / Tên quán" />
+
+      <div class="bucket-grid" id="detBucketGrid">
+        <button type="button" class="bucket-btn" data-det-bucket="giadinh"><span>🏠</span><span>Gia đình</span></button>
+        <button type="button" class="bucket-btn" data-det-bucket="congviec"><span>💼</span><span>Công việc</span></button>
+        <button type="button" class="bucket-btn" data-det-bucket="canhan"><span>👤</span><span>Cá nhân</span></button>
+      </div>
+
+      <div class="meta-edit-grid">
+        <input id="detDate" type="date" class="input-box" />
+        <input id="detTime" type="time" class="input-box" />
+      </div>
+      <input id="detLocation" type="text" class="input-box" placeholder="Địa điểm" />
+      <input id="detCategory" type="text" class="input-box" placeholder="Danh mục" />
+      <div id="detInfoText" class="hint-box"></div>
+
+      <button type="button" id="btnUpdateDetail" class="btn-primary-big">💾 Lưu thay đổi</button>
+      <button type="button" id="btnDeleteDetail" class="btn-danger-big">🗑 Xóa khoản này</button>
+    </div>
+  </div>
+
+  <script type="module" src="./js/app.js?v=3"></script>
+</body>
+</html>
