@@ -11,7 +11,7 @@
   <link rel="manifest" href="./manifest.json" />
   <link rel="icon" href="./icon.svg" type="image/svg+xml" />
   <link rel="apple-touch-icon" sizes="180x180" href="./icon-180.png" />
-  <link rel="stylesheet" href="./styles.css?v=5" />
+  <link rel="stylesheet" href="./styles.css?v=6" />
   <script>
     // Vá chiều cao chuẩn trên iPhone mở từ Màn hình chính (standalone)
     (function () {
@@ -136,6 +136,8 @@
         <!-- Bộ lọc nhanh -->
         <div class="filter-row" id="todayFilterRow">
           <button type="button" class="chip active" data-filter="all">Tất cả</button>
+          <button type="button" class="chip chip-warn hidden" id="chipNeedsPrice" data-filter="needs_price">⏳ Chờ điền giá</button>
+          <button type="button" class="chip chip-ai hidden" id="chipAiReview" data-filter="ai_unreviewed">✨ AI tự xếp</button>
           <button type="button" class="chip" data-filter="giadinh">🏠 Gia đình</button>
           <button type="button" class="chip" data-filter="congviec">💼 Công việc</button>
           <button type="button" class="chip" data-filter="canhan">👤 Cá nhân</button>
@@ -253,6 +255,22 @@
             <input id="inputJobTarget" type="text" enterkeyhint="done" class="input-box" placeholder="vd: 40tr hoặc 40000000" />
           </div>
           <button type="button" id="btnSaveGoals" class="btn-primary-big">💾 Lưu hạn mức & mục tiêu</button>
+        </div>
+
+        <div class="setting-group">
+          <h2 class="setting-title">🤖 Tự động bắt chuyển khoản & Ảnh đồ ăn</h2>
+          <div class="field-group">
+            <label class="field-label" for="inputInternalKeywords">Tên không dấu / 4 số cuối STK nội bộ cần bỏ qua (cách nhau bằng dấu phẩy)</label>
+            <input id="inputInternalKeywords" type="text" enterkeyhint="done" class="input-box" placeholder="vd: NGUYEN VAN HIEP, TRAN THI LAN, 37601" />
+          </div>
+          <button type="button" id="btnSaveAutoConfig" class="btn-primary-big">💾 Lưu bộ lọc chuyển nội bộ</button>
+          <button type="button" id="btnCopyShortcutConfig" class="btn-soft-big">📋 Copy thông số cài Phím tắt iPhone</button>
+          <div class="hint-box">
+            <strong>⚡ 3 Tự động hóa iPhone không chạm tay:</strong><br/>
+            1. <strong>Email VCB / MoMo / ZaloPay</strong> → tự xếp <code>+Thu / -Chi</code> & báo ngay trong 3 giây.<br/>
+            2. <strong>Đóng App Ngân hàng</strong> → chụp ngầm trong RAM (không lưu ảnh rác), dự phòng tức thì.<br/>
+            3. <strong>Đóng Camera iPhone</strong> → AI chỉ lấy ảnh đồ ăn/đồ uống đẩy vào <strong>⏳ Chờ điền giá</strong> để cuối ngày gõ giá 1 chạm.
+          </div>
         </div>
 
         <div class="setting-group">
@@ -451,6 +469,6 @@
     </div>
   </div>
 
-  <script type="module" src="./js/app.js?v=5"></script>
+  <script type="module" src="./js/app.js?v=6"></script>
 </body>
 </html>

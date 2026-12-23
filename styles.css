@@ -1438,3 +1438,95 @@ button {
   font-size: 14px;
   font-weight: 800;
 }
+
+/* ===== DUYỆT NHANH CUỐI NGÀY (CHỜ ĐIỀN GIÁ & AI TỰ XẾP) ===== */
+.chip.chip-warn {
+  border-color: var(--warn);
+  color: var(--warn);
+  background: rgba(217, 119, 6, 0.1);
+}
+.chip.chip-warn.active {
+  background: var(--warn);
+  color: #FFFFFF;
+}
+.chip.chip-ai {
+  border-color: var(--primary);
+  color: var(--primary);
+  background: var(--primary-soft);
+}
+.chip.chip-ai.active {
+  background: var(--primary);
+  color: #FFFFFF;
+}
+
+.entry-card-wrap {
+  background: var(--surface);
+  border: 1.5px solid var(--border);
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+}
+.entry-card-wrap.needs-price {
+  border-color: var(--warn);
+}
+.entry-card-wrap.ai-review {
+  border-color: var(--primary);
+}
+.entry-card-wrap .entry-card {
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.quick-action-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px 10px;
+  background: var(--surface-2);
+  border-top: 1px solid var(--border);
+}
+
+.quick-price-input {
+  flex: 1;
+  min-width: 0;
+  height: 38px;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 1.5px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 15px;
+  font-weight: 700;
+}
+.quick-price-input:focus {
+  outline: none;
+  border-color: var(--primary);
+}
+
+.quick-btn {
+  height: 38px;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 1.5px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 800;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.quick-btn.active {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+.quick-btn.primary {
+  border-color: var(--primary);
+  background: var(--primary);
+  color: #FFFFFF;
+}
+.quick-btn.danger {
+  border-color: rgba(220, 38, 38, 0.25);
+  color: var(--expense);
+  padding: 0 10px;
+}

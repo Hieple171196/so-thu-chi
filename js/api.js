@@ -72,6 +72,18 @@ export async function saveSettingsRemote(cfg, settings) {
   }, 12000);
 }
 
+export async function learnMerchantRemote(cfg, { title, bucket, category }) {
+  if (!cfg || !cfg.gasUrl || cfg.demoMode || !title) return { ok: true, offline: true };
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return { ok: true, offline: true };
+  return postGas(cfg.gasUrl, {
+    action: 'learnMerchant',
+    pin: cfg.pin,
+    title,
+    bucket,
+    category: category || ''
+  }, 10000);
+}
+
 export async function syncAllWithServer({
   cfg, localEntries, getPhotoLocal, putEntry, deleteEntryLocal, todayStr, onItemSynced, onProgress
 }) {

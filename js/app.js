@@ -3,16 +3,16 @@
 import {
   getMeta, setMeta, getAllEntries, putEntry, putEntriesBatch, replaceAllEntries,
   deleteEntryLocal, savePhotoLocal, getPhotoLocal, deletePhotoLocal, pruneSyncedPhotos
-} from './storage.js?v=5';
+} from './storage.js?v=6';
 import {
   parseQuickNote, parseManualAmountInput, formatMoneyFull, formatMoneyCompact
-} from './vn-parser.js?v=5';
+} from './vn-parser.js?v=6';
 import {
   processSelectedImage, getLocalDateTimeNow, getCurrentPositionSafe, reverseGeocode
-} from './media.js?v=5';
+} from './media.js?v=6';
 import {
-  pingServer, parseImageRemote, saveSettingsRemote, syncAllWithServer
-} from './api.js?v=5';
+  pingServer, parseImageRemote, saveSettingsRemote, learnMerchantRemote, syncAllWithServer
+} from './api.js?v=6';
 
 const BUCKET_META = {
   giadinh: { icon: '🏠', label: 'Gia đình' },
@@ -30,6 +30,7 @@ const state = {
     theme: 'light',
     familyBudget: 0,
     jobTarget: 0,
+    internalKeywords: '',
     lastSyncAt: 0
   },
   geoCache: {},
@@ -193,6 +194,7 @@ function renderEntryCardHtml(entry) {
   const thumb = getEntryThumbUrl(entry);
   const aiReading = isAiReadingEntry(entry);
   const needsPrice = !aiReading && (entry.status === 'needs_price' || !entry.amount);
+  const aiUnreviewed = !aiReading && !needsPrice && entry.status === 'ai_unreviewed';
   const amountHtml = aiReading
     ? `<span class="entry-amount reading">✨ AI đang đọc...</span>`
     : needsPrice
@@ -203,13 +205,14 @@ function renderEntryCardHtml(entry) {
   const badges = [];
   badges.push(`<span class="badge">${b.icon} ${b.label}</span>`);
   badges.push(`<span class="badge">${entry.person === 'Vợ' ? '👩' : '👨'} ${esc(entry.person || 'Hiệp')}</span>`);
-  if (entry.aiAuto) badges.push(`<span class="badge ai">✨ AI tự ghi</span>`);
+  if (aiUnreviewed) badges.push(`<span class="badge ai">✨ AI vừa tự xếp</span>`);
+  else if (entry.aiAuto) badges.push(`<span class="badge ai">✨ AI tự ghi</span>`);
   if (entry.syncState === 'pending') {
     if (isOffline) badges.push(`<span class="badge offline">📶 Chờ có mạng</span>`);
     else if (!aiReading) badges.push(`<span class="badge ai">☁️ Đang lưu...</span>`);
   }
 
-  return `
+  const cardBtn = `
     <button type="button" class="entry-card ${aiReading ? 'ai-reading' : needsPrice ? 'needs-price' : ''}" data-open-entry="${esc(entry.id)}">
       <div class="entry-thumb">
         ${thumb ? `<img src="${esc(thumb)}" alt="" loading="lazy" />` : (entry.type === 'thu' ? '💰' : b.icon)}
@@ -227,6 +230,36 @@ function renderEntryCardHtml(entry) {
       </div>
     </button>
   `;
+
+  if (needsPrice) {
+    return `
+      <div class="entry-card-wrap needs-price">
+        ${cardBtn}
+        <div class="quick-action-bar">
+          <input type="text" inputmode="decimal" enterkeyhint="done" class="quick-price-input" data-quick-price-input="${esc(entry.id)}" placeholder="Gõ giá nhanh (vd: 45k)..." />
+          <button type="button" class="quick-btn primary" data-quick-price-save="${esc(entry.id)}">Lưu giá</button>
+          <button type="button" class="quick-btn danger" data-quick-delete="${esc(entry.id)}" aria-label="Xóa ảnh này">🗑</button>
+        </div>
+      </div>
+    `;
+  }
+
+  if (aiUnreviewed) {
+    return `
+      <div class="entry-card-wrap ai-review">
+        ${cardBtn}
+        <div class="quick-action-bar">
+          <button type="button" class="quick-btn ${entry.bucket === 'giadinh' ? 'active' : ''}" data-quick-bucket="giadinh" data-entry-id="${esc(entry.id)}">🏠</button>
+          <button type="button" class="quick-btn ${entry.bucket === 'congviec' ? 'active' : ''}" data-quick-bucket="congviec" data-entry-id="${esc(entry.id)}">💼</button>
+          <button type="button" class="quick-btn ${entry.bucket === 'canhan' ? 'active' : ''}" data-quick-bucket="canhan" data-entry-id="${esc(entry.id)}">👤</button>
+          <button type="button" class="quick-btn primary" data-quick-approve="${esc(entry.id)}">✓ Chuẩn</button>
+          <button type="button" class="quick-btn danger" data-quick-delete="${esc(entry.id)}" aria-label="Xóa khoản này">🗑</button>
+        </div>
+      </div>
+    `;
+  }
+
+  return cardBtn;
 }
 
 // ===== RENDER TAB 1: HÔM NAY =====
@@ -253,23 +286,50 @@ function renderTodayTab() {
     }
   }
 
-  // Thẻ nhắc ảnh chưa có giá (chỉ nhắc các ảnh đã đồng bộ xong mà AI không thấy giá, không làm phiền lúc AI đang đọc)
+  // Thẻ nhắc ảnh chưa có giá + cập nhật 2 chip duyệt nhanh cuối ngày
   const pendingPriceItems = all.filter((e) => !isAiReadingEntry(e) && (e.status === 'needs_price' || !e.amount));
+  const aiReviewItems = all.filter((e) => !isAiReadingEntry(e) && e.status === 'ai_unreviewed' && Number(e.amount) > 0);
+
+  const chipNeeds = $('chipNeedsPrice');
+  if (chipNeeds) {
+    chipNeeds.textContent = `⏳ Chờ điền giá (${pendingPriceItems.length})`;
+    chipNeeds.classList.toggle('hidden', pendingPriceItems.length === 0 && state.todayFilter !== 'needs_price');
+  }
+  const chipAi = $('chipAiReview');
+  if (chipAi) {
+    chipAi.textContent = `✨ AI tự xếp (${aiReviewItems.length})`;
+    chipAi.classList.toggle('hidden', aiReviewItems.length === 0 && state.todayFilter !== 'ai_unreviewed');
+  }
+
   const banner = $('pendingPriceBanner');
-  if (pendingPriceItems.length > 0) {
+  if (pendingPriceItems.length > 0 && state.todayFilter !== 'needs_price') {
     banner.classList.remove('hidden');
-    $('pendingPriceText').textContent = `⏳ Có ${pendingPriceItems.length} ảnh chụp chưa điền giá`;
-    $('btnOpenFirstPending').onclick = () => openDetailModal(pendingPriceItems[0].id);
+    $('pendingPriceText').textContent = `⏳ Có ${pendingPriceItems.length} ảnh đồ ăn / hóa đơn chưa điền giá`;
+    $('btnOpenFirstPending').onclick = () => {
+      state.todayFilter = 'needs_price';
+      document.querySelectorAll('#todayFilterRow .chip').forEach((c) => c.classList.toggle('active', c.dataset.filter === 'needs_price'));
+      renderTodayTab();
+    };
   } else {
     banner.classList.add('hidden');
   }
 
   // Lọc theo chip đang chọn
-  const filtered = todayItems.filter((e) => {
-    if (state.todayFilter === 'all') return true;
-    if (state.todayFilter === 'Hiệp' || state.todayFilter === 'Vợ') return e.person === state.todayFilter;
-    return e.bucket === state.todayFilter;
-  });
+  let filtered;
+  if (state.todayFilter === 'needs_price') {
+    filtered = pendingPriceItems;
+    $('todayListHeading').textContent = `⏳ Ảnh chờ điền giá (${filtered.length}) — gõ giá ngay hoặc bấm 🗑 để xóa`;
+  } else if (state.todayFilter === 'ai_unreviewed') {
+    filtered = aiReviewItems;
+    $('todayListHeading').textContent = `✨ AI vừa tự xếp (${filtered.length}) — chạm đổi ngăn hoặc ✓ Chuẩn`;
+  } else {
+    $('todayListHeading').textContent = 'Các khoản hôm nay';
+    filtered = todayItems.filter((e) => {
+      if (state.todayFilter === 'all') return true;
+      if (state.todayFilter === 'Hiệp' || state.todayFilter === 'Vợ') return e.person === state.todayFilter;
+      return e.bucket === state.todayFilter;
+    });
+  }
 
   const income = filtered.filter((e) => e.type === 'thu').reduce((s, e) => s + (Number(e.amount) || 0), 0);
   const expense = filtered.filter((e) => e.type !== 'thu').reduce((s, e) => s + (Number(e.amount) || 0), 0);
@@ -284,10 +344,15 @@ function renderTodayTab() {
 
   const listEl = $('todayList');
   if (filtered.length === 0) {
+    const emptyTitle = state.todayFilter === 'needs_price'
+      ? 'Tuyệt vời! Không còn ảnh nào thiếu giá'
+      : state.todayFilter === 'ai_unreviewed'
+        ? 'Đã duyệt sạch mọi khoản AI tự xếp!'
+        : 'Hôm nay chưa có khoản nào';
     listEl.innerHTML = `
       <div class="empty-box">
-        <div class="empty-icon">📷</div>
-        <div class="empty-title">Hôm nay chưa có khoản nào</div>
+        <div class="empty-icon">${state.todayFilter === 'needs_price' || state.todayFilter === 'ai_unreviewed' ? '🎉' : '📷'}</div>
+        <div class="empty-title">${emptyTitle}</div>
         <div class="empty-sub">Bấm nút <strong>📷 màu xanh</strong> to ở giữa bên dưới để chụp hóa đơn hoặc ghi nhanh trong 2 giây!</div>
       </div>
     `;
@@ -483,6 +548,7 @@ function renderSettingsTab() {
   $('setPersonVo').classList.toggle('selected', state.cfg.person === 'Vợ');
   $('inputFamilyBudget').value = state.cfg.familyBudget ? formatMoneyCompact(state.cfg.familyBudget) : '';
   $('inputJobTarget').value = state.cfg.jobTarget ? formatMoneyCompact(state.cfg.jobTarget) : '';
+  if ($('inputInternalKeywords')) $('inputInternalKeywords').value = state.cfg.internalKeywords || '';
   $('inputGasUrl').value = state.cfg.gasUrl || '';
   $('inputPinSetting').value = state.cfg.pin || '';
   applyTheme(state.cfg.theme);
@@ -583,6 +649,7 @@ async function runSync(silent = false) {
       if (res.settings) {
         if (res.settings.familyBudget != null) state.cfg.familyBudget = Number(res.settings.familyBudget) || 0;
         if (res.settings.jobTarget != null) state.cfg.jobTarget = Number(res.settings.jobTarget) || 0;
+        if (res.settings.internalKeywords != null) state.cfg.internalKeywords = String(res.settings.internalKeywords || '');
       }
       if (Array.isArray(res.todayJobs)) {
         state.todayJobs = res.todayJobs;
@@ -1472,8 +1539,102 @@ function bindEvents() {
     renderTodayTab();
   });
 
-  // Delegate mở chi tiết từ cả Today và Calendar
+async function quickSaveEntryPrice(id, rawVal) {
+  const entry = state.entries.find((e) => e.id === id);
+  if (!entry) return;
+  const amount = parseManualAmountInput(rawVal);
+  if (!(amount > 0)) {
+    showToast('Gõ số tiền hợp lệ nhé (vd: 45k hoặc 120000)');
+    return;
+  }
+  entry.amount = amount;
+  entry.status = 'done';
+  entry.updatedAt = Date.now();
+  entry.syncState = state.cfg.gasUrl && !state.cfg.demoMode ? 'pending' : 'synced';
+  await putEntry(entry);
+  renderAll();
+  showToast(`✅ Đã lưu ${formatMoneyFull(amount)} cho "${entry.title || 'khoản ghi'}"`);
+  runSync(true);
+}
+
+async function quickUpdateEntryBucket(id, newBucket) {
+  const entry = state.entries.find((e) => e.id === id);
+  if (!entry) return;
+  entry.bucket = newBucket;
+  entry.status = 'done';
+  entry.updatedAt = Date.now();
+  entry.syncState = state.cfg.gasUrl && !state.cfg.demoMode ? 'pending' : 'synced';
+  await putEntry(entry);
+  renderAll();
+  const b = BUCKET_META[newBucket] || BUCKET_META.giadinh;
+  showToast(`✅ Đã chuyển sang ${b.icon} ${b.label} & ghi nhớ quán quen`);
+  learnMerchantRemote(state.cfg, { title: entry.title, bucket: newBucket, category: entry.category }).catch(() => {});
+  runSync(true);
+}
+
+async function quickApproveAiEntry(id) {
+  const entry = state.entries.find((e) => e.id === id);
+  if (!entry) return;
+  entry.status = 'done';
+  entry.updatedAt = Date.now();
+  entry.syncState = state.cfg.gasUrl && !state.cfg.demoMode ? 'pending' : 'synced';
+  await putEntry(entry);
+  renderAll();
+  showToast('✓ Đã xác nhận chuẩn!');
+  runSync(true);
+}
+
+async function quickDeleteEntry(id) {
+  const entry = state.entries.find((e) => e.id === id);
+  if (!entry) return;
+  if (state.cfg.gasUrl && !state.cfg.demoMode) {
+    entry.deleted = true;
+    entry.syncState = 'pending_delete';
+    entry.updatedAt = Date.now();
+    await putEntry(entry);
+  } else {
+    state.entries = state.entries.filter((e) => e.id !== id);
+    await deleteEntryLocal(id);
+  }
+  await deletePhotoLocal(id);
+  state.photoPreviewCache.delete(id);
+  renderAll();
+  showToast('🗑 Đã xóa khoản này');
+  runSync(true);
+}
+
+// Delegate mở chi tiết + hành động nhanh 1 chạm từ Today và Calendar
   $('mainScroll').addEventListener('click', (e) => {
+    const savePriceBtn = e.target.closest('[data-quick-price-save]');
+    if (savePriceBtn) {
+      e.stopPropagation();
+      const id = savePriceBtn.dataset.quickPriceSave;
+      const inp = $('mainScroll').querySelector(`[data-quick-price-input="${CSS.escape(id)}"]`);
+      quickSaveEntryPrice(id, inp ? inp.value : '');
+      return;
+    }
+    const bucketBtn = e.target.closest('[data-quick-bucket]');
+    if (bucketBtn) {
+      e.stopPropagation();
+      quickUpdateEntryBucket(bucketBtn.dataset.entryId, bucketBtn.dataset.quickBucket);
+      return;
+    }
+    const approveBtn = e.target.closest('[data-quick-approve]');
+    if (approveBtn) {
+      e.stopPropagation();
+      quickApproveAiEntry(approveBtn.dataset.quickApprove);
+      return;
+    }
+    const delBtn = e.target.closest('[data-quick-delete]');
+    if (delBtn) {
+      e.stopPropagation();
+      quickDeleteEntry(delBtn.dataset.quickDelete);
+      return;
+    }
+    if (e.target.closest('.quick-price-input')) {
+      e.stopPropagation();
+      return;
+    }
     const card = e.target.closest('[data-open-entry]');
     if (card) {
       openDetailModal(card.dataset.openEntry);
@@ -1483,6 +1644,13 @@ function bindEvents() {
     if (calCell) {
       state.calSelectedDate = calCell.dataset.calDate;
       renderCalendarTab();
+    }
+  });
+  $('mainScroll').addEventListener('keydown', (e) => {
+    const inp = e.target.closest('[data-quick-price-input]');
+    if (inp && e.key === 'Enter') {
+      e.preventDefault();
+      quickSaveEntryPrice(inp.dataset.quickPriceInput, inp.value);
     }
   });
 
@@ -1540,6 +1708,33 @@ function bindEvents() {
     showToast('✅ Đã lưu hạn mức & mục tiêu!');
     renderSettingsTab();
   };
+  if ($('btnSaveAutoConfig')) {
+    $('btnSaveAutoConfig').onclick = async () => {
+      state.cfg.internalKeywords = ($('inputInternalKeywords')?.value || '').trim();
+      await persistConfig();
+      try {
+        await saveSettingsRemote(state.cfg, {
+          internalKeywords: state.cfg.internalKeywords
+        });
+      } catch (_) {}
+      showToast('✅ Đã lưu danh sách lọc chuyển nội bộ cho cả 2 máy!');
+    };
+  }
+  if ($('btnCopyShortcutConfig')) {
+    $('btnCopyShortcutConfig').onclick = async () => {
+      const txt = [
+        `URL: ${state.cfg.gasUrl || '(chưa nối Google)'}`,
+        `pin: ${state.cfg.pin || '(chưa có PIN)'}`,
+        `person: ${state.cfg.person || 'Hiệp'}`
+      ].join('\n');
+      try {
+        await navigator.clipboard.writeText(txt);
+        showToast('📋 Đã copy URL + PIN + Tên để dán vào Phím tắt iPhone!');
+      } catch (_) {
+        prompt('Copy thông số dán vào Phím tắt iPhone:', txt);
+      }
+    };
+  }
   $('btnSaveConnection').onclick = async () => {
     const gasUrl = $('inputGasUrl').value.trim();
     const pin = $('inputPinSetting').value.trim();
